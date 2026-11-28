@@ -125,8 +125,8 @@ namespace NzbDrone.Core.Test.BookTests
         }
 
         [TestCase("Farsi", "fas")]
-        [TestCase("Mandarin", "cmn")]
-        [TestCase("Cantonese", "yue")]
+        [TestCase("Mandarin", "zho")]
+        [TestCase("Cantonese", "zho")]
         [TestCase("Gaelic", "gla")]
         [TestCase("Flemish", "nld")]
         [TestCase("Castilian", "spa")]
