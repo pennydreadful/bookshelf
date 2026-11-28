@@ -47,5 +47,6 @@
     <EmbeddedResource Include="Books\Calibre\Languages\2to3.json" />
     <EmbeddedResource Include="Books\Calibre\Languages\by3.json" />
     <EmbeddedResource Include="Books\Calibre\Languages\name_map.json" />
+    <EmbeddedResource Include="Books\Calibre\Languages\language_aliases.json" />
   </ItemGroup>
 </Project>

@@ -4,15 +4,32 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using NzbDrone.Common.Extensions;
 
 namespace NzbDrone.Core.Books.Calibre
 {
     public static class Extensions
     {
+        // Longer values are descriptions, not language names, and are not worth parsing
+        private const int MaxLanguageLength = 200;
+
         private static readonly Dictionary<string, string> TwoToThree;
         private static readonly Dictionary<string, string> ByThree;
         private static readonly Dictionary<string, string> NameMap;
+        private static readonly Dictionary<string, string> Aliases;
+
+        private static readonly Regex WhitespaceRegex = new (@"\s+", RegexOptions.Compiled);
+        private static readonly Regex TrailingParenthesesRegex = new (@"\s*\([^()]*\)$", RegexOptions.Compiled);
+        private static readonly Regex ListSeparatorRegex = new (@",|;| and ", RegexOptions.Compiled);
+
+        // Words that name a variety of a language, as in "american english" or "brazilian portuguese"
+        private static readonly string[] RegionalAdjectives =
+        {
+            "american", "australian", "austrian", "belgian", "brazilian", "british", "canadian", "european",
+            "indian", "international", "irish", "latin american", "mexican", "new zealand", "south african",
+            "swiss", "uk", "us"
+        };
 
         // generated from https://www.loc.gov/standards/iso639-2/ISO-639-2_utf-8.txt
         public static readonly Dictionary<string, string> BtoTmap = new ()
@@ -47,9 +64,14 @@ namespace NzbDrone.Core.Books.Calibre
             TwoToThree = InitializeDictionary(assembly, "2to3.json");
             ByThree = InitializeDictionary(assembly, "by3.json");
             NameMap = InitializeDictionary(assembly, "name_map.json");
+            Aliases = InitializeDictionary(assembly, "language_aliases.json");
 
             KnownLanguages = ByThree.Keys.ToHashSet();
         }
+
+        // Labels that metadata sources use but the ISO tables do not list: retired codes such as
+        // "iw", regional and informal names such as "american english" or "farsi"
+        public static IReadOnlyDictionary<string, string> LanguageAliases => Aliases;
 
         private static Dictionary<string, string> InitializeDictionary(Assembly assembly, string resource)
         {
@@ -67,28 +89,101 @@ namespace NzbDrone.Core.Books.Calibre
 
         // Translated from https://github.com/kovidgoyal/calibre/blob/ba06b7452228cfde9114e4735fb8d5785fba4955/src/calibre/utils/localization.py#L430
         // Also accepts ISO 639-2 style names that list alternatives, such as "Dutch; Flemish" or
-        // "Catalan; Valencian", which metadata sources pass through unchanged.
+        // "Catalan; Valencian", which metadata sources pass through unchanged, the aliases in
+        // language_aliases.json, and a few common forms: "English (United States)", "eng.",
+        // "American English" and lists such as "English, Spanish" (the first language we know).
         public static string CanonicalizeLanguage(this string raw)
+        {
+            if (raw.IsNullOrWhiteSpace() || raw.Length > MaxLanguageLength)
+            {
+                return null;
+            }
+
+            raw = WhitespaceRegex.Replace(raw.Trim().ToLowerInvariant(), " ");
+
+            // The whole value first: some names contain ',' or ';', for example "greek, modern (1453-)"
+            var code = CanonicalizeName(raw);
+            if (code != null)
+            {
+                return code;
+            }
+
+            // Names that list alternatives, "dutch; flemish", then lists of languages, "english, spanish"
+            if (raw.Contains(';'))
+            {
+                code = FirstKnown(raw.Split(';'));
+            }
+
+            if (code == null && (raw.Contains(',') || raw.Contains(" and ")))
+            {
+                code = FirstKnown(ListSeparatorRegex.Split(raw));
+            }
+
+            return code;
+        }
+
+        private static string FirstKnown(IEnumerable<string> parts)
+        {
+            foreach (var part in parts)
+            {
+                var code = CanonicalizeName(part.Trim());
+                if (code != null)
+                {
+                    return code;
+                }
+            }
+
+            return null;
+        }
+
+        // One name or code, as given and then in a normalised form
+        private static string CanonicalizeName(string raw)
         {
             if (raw.IsNullOrWhiteSpace())
             {
                 return null;
             }
 
-            raw = raw.ToLowerInvariant().Trim();
-
-            var code = CanonicalizeSingleLanguage(raw);
-            if (code != null || !raw.Contains(';'))
+            var code = Aliases.GetValueOrDefault(raw) ?? CanonicalizeSingleLanguage(raw);
+            if (code != null)
             {
                 return code;
             }
 
-            foreach (var part in raw.Split(';'))
+            // "english (united states)", "portuguese (brazil)", "eng."
+            var name = TrailingParenthesesRegex.Replace(raw, string.Empty).TrimEnd('.', ' ');
+            if (name.IsNullOrWhiteSpace())
             {
-                code = CanonicalizeSingleLanguage(part.Trim());
+                return null;
+            }
+
+            if (name != raw)
+            {
+                code = Aliases.GetValueOrDefault(name) ?? CanonicalizeSingleLanguage(name);
                 if (code != null)
                 {
                     return code;
+                }
+            }
+
+            // "bokmål, norwegian" is listed as "norwegian bokmål"
+            var inverted = name.Split(", ");
+            if (inverted.Length == 2 && NameMap.TryGetValue($"{inverted[1]} {inverted[0]}", out var named))
+            {
+                return named;
+            }
+
+            // "american english"
+            foreach (var adjective in RegionalAdjectives)
+            {
+                if (name.Length > adjective.Length + 1 && name.StartsWith(adjective + " ", StringComparison.Ordinal))
+                {
+                    var language = name.Substring(adjective.Length + 1);
+                    code = Aliases.GetValueOrDefault(language) ?? CanonicalizeSingleLanguage(language);
+                    if (code != null)
+                    {
+                        return code;
+                    }
                 }
             }
 
@@ -113,6 +208,12 @@ namespace NzbDrone.Core.Books.Calibre
             if (tag.IsNullOrWhiteSpace())
             {
                 return null;
+            }
+
+            // A retired code with a region, "iw-il"
+            if (tag != raw && Aliases.TryGetValue(tag, out var alias))
+            {
+                return alias;
             }
 
             return tag.Length switch
