@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -65,6 +66,8 @@ namespace NzbDrone.Core.Books.Calibre
         }
 
         // Translated from https://github.com/kovidgoyal/calibre/blob/ba06b7452228cfde9114e4735fb8d5785fba4955/src/calibre/utils/localization.py#L430
+        // Also accepts ISO 639-2 style names that list alternatives, such as "Dutch; Flemish" or
+        // "Catalan; Valencian", which metadata sources pass through unchanged.
         public static string CanonicalizeLanguage(this string raw)
         {
             if (raw.IsNullOrWhiteSpace())
@@ -74,25 +77,59 @@ namespace NzbDrone.Core.Books.Calibre
 
             raw = raw.ToLowerInvariant().Trim();
 
+            var code = CanonicalizeSingleLanguage(raw);
+            if (code != null || !raw.Contains(';'))
+            {
+                return code;
+            }
+
+            foreach (var part in raw.Split(';'))
+            {
+                code = CanonicalizeSingleLanguage(part.Trim());
+                if (code != null)
+                {
+                    return code;
+                }
+            }
+
+            return null;
+        }
+
+        private static string CanonicalizeSingleLanguage(string raw)
+        {
             if (raw.IsNullOrWhiteSpace())
             {
                 return null;
             }
 
-            raw = raw.Replace('_', '-').Split('-', 2)[0].Trim();
+            // A full name, which may itself contain '-', for example "greek, modern (1453-)"
+            if (raw.Length > 3 && NameMap.TryGetValue(raw, out var named))
+            {
+                return named;
+            }
 
-            if (raw.IsNullOrWhiteSpace())
+            var tag = raw.Replace('_', '-').Split('-', 2)[0].Trim();
+
+            if (tag.IsNullOrWhiteSpace())
             {
                 return null;
             }
 
-            return raw.Length switch
+            return tag.Length switch
             {
-                2 when TwoToThree.TryGetValue(raw, out var lang) => lang,
-                3 when ByThree.ContainsKey(raw) => raw,
-                3 when BtoTmap.TryGetValue(raw, out var mapped) => mapped,
-                _ => NameMap.GetValueOrDefault(raw)
+                2 when TwoToThree.TryGetValue(tag, out var lang) => lang,
+                3 when ByThree.ContainsKey(tag) => tag,
+                3 when BtoTmap.TryGetValue(tag, out var mapped) => mapped,
+                _ => NameMap.GetValueOrDefault(tag) ?? NameMap.GetValueOrDefault(tag + " (macrolanguage)") ?? NameMap.GetValueOrDefault(InvertName(tag))
             };
+        }
+
+        // "scottish gaelic" is listed as "gaelic, scottish"
+        private static string InvertName(string name)
+        {
+            var words = name.Split(' ');
+
+            return words.Length == 2 ? $"{words[1]}, {words[0]}" : name;
         }
     }
 }
