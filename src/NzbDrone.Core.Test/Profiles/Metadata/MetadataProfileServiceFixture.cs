@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using FizzWare.NBuilder;
+using FluentAssertions;
 using Moq;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
@@ -356,6 +357,96 @@ namespace NzbDrone.Core.Test.Profiles.Metadata
             // Assert - Should return the filtered books without crashing
             Assert.NotNull(result);
             Assert.IsInstanceOf<List<Book>>(result);
+        }
+
+        private List<Edition> FilterEditionsByLanguage(string allowedLanguages, params string[] editionLanguages)
+        {
+            var profile = Builder<MetadataProfile>.CreateNew()
+                .With(p => p.Id = 1)
+                .With(p => p.MinPopularity = 0)
+                .With(p => p.MinPages = 0)
+                .With(p => p.SkipMissingDate = false)
+                .With(p => p.SkipMissingIsbn = false)
+                .With(p => p.SkipPartsAndSets = false)
+                .With(p => p.SkipSeriesSecondary = false)
+                .With(p => p.AllowedLanguages = allowedLanguages)
+                .With(p => p.Ignored = new List<string>())
+                .Build();
+
+            var editions = editionLanguages
+                .Select((language, i) => Builder<Edition>.CreateNew()
+                    .With(e => e.ForeignEditionId = $"edition-{i}")
+                    .With(e => e.Title = $"Edition {i}")
+                    .With(e => e.Language = language)
+                    .With(e => e.PageCount = 0)
+                    .Build())
+                .ToList();
+
+            var book = Builder<Book>.CreateNew()
+                .With(b => b.ForeignBookId = "123")
+                .With(b => b.Title = "Test Book")
+                .With(b => b.Ratings = new Ratings { Value = 4.0m, Votes = 50 })
+                .With(b => b.ReleaseDate = DateTime.UtcNow.AddDays(-1))
+                .With(b => b.Editions = new LazyLoaded<List<Edition>>(editions))
+                .Build();
+
+            var author = Builder<Author>.CreateNew()
+                .With(a => a.ForeignAuthorId = "204214")
+                .With(a => a.MetadataProfileId = 1)
+                .With(a => a.Metadata = Builder<AuthorMetadata>.CreateNew()
+                    .With(m => m.ForeignAuthorId = "204214")
+                    .Build())
+                .With(a => a.Series = null)
+                .With(a => a.Books = new LazyLoaded<List<Book>>(new List<Book> { book }))
+                .Build();
+
+            Mocker.GetMock<IMetadataProfileRepository>()
+                .Setup(s => s.Get(1))
+                .Returns(profile);
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(s => s.FindById(It.IsAny<string>()))
+                .Returns((Author)null);
+
+            Mocker.GetMock<IMediaFileService>()
+                .Setup(s => s.GetFilesByAuthor(It.IsAny<int>()))
+                .Returns(new List<BookFile>());
+
+            var result = Subject.FilterBooks(author, 1);
+
+            return result.SelectMany(x => x.Editions.Value).ToList();
+        }
+
+        [Test]
+        public void FilterBooks_should_drop_editions_whose_language_lists_alternatives()
+        {
+            var result = FilterEditionsByLanguage("eng,null", "English", "Dutch; Flemish", "Catalan; Valencian", null, "");
+
+            result.Select(x => x.Title).Should().BeEquivalentTo(new[] { "Edition 0", "Edition 3", "Edition 4" });
+        }
+
+        [Test]
+        public void FilterBooks_should_keep_editions_whose_language_lists_alternatives_when_allowed()
+        {
+            var result = FilterEditionsByLanguage("nld", "English", "Dutch; Flemish");
+
+            result.Select(x => x.Title).Should().BeEquivalentTo(new[] { "Edition 1" });
+        }
+
+        [Test]
+        public void FilterBooks_should_not_treat_unknown_language_as_no_language()
+        {
+            var result = FilterEditionsByLanguage("eng,null", "eng", "Not A Language");
+
+            result.Select(x => x.Title).Should().BeEquivalentTo(new[] { "Edition 0" });
+        }
+
+        [Test]
+        public void FilterBooks_should_keep_all_editions_when_no_languages_set()
+        {
+            var result = FilterEditionsByLanguage("", "eng", "Dutch; Flemish", "Not A Language", null);
+
+            result.Should().HaveCount(4);
         }
     }
 }

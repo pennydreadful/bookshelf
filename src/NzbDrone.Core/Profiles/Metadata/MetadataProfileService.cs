@@ -185,11 +185,25 @@ namespace NzbDrone.Core.Profiles.Metadata
             var localHash = new HashSet<string>(localEditions.Where(x => x.ManualAdd).Select(x => x.ForeignEditionId));
             localHash.UnionWith(localFiles.Select(x => x.Edition.Value.ForeignEditionId));
 
-            FilterByPredicate(hash, x => x.ForeignEditionId, localHash, profile, (x, p) => !allowedLanguages.Any() || allowedLanguages.Contains(x.Language?.CanonicalizeLanguage()), "edition language not allowed");
+            FilterByPredicate(hash, x => x.ForeignEditionId, localHash, profile, (x, p) => !allowedLanguages.Any() || IsLanguageAllowed(x.Language, allowedLanguages), "edition language not allowed");
             FilterByPredicate(hash, x => x.ForeignEditionId, localHash, profile, (x, p) => !p.SkipMissingIsbn || x.Isbn13.IsNotNullOrWhiteSpace() || x.Asin.IsNotNullOrWhiteSpace(), "isbn and asin is missing");
             FilterByPredicate(hash, x => x.ForeignEditionId, localHash, profile, (x, p) => !p.Ignored.Any(i => MatchesTerms(x.Title, i)), "contains ignored terms");
 
             return hash.ToList();
+        }
+
+        private static bool IsLanguageAllowed(string language, HashSet<string> allowedLanguages)
+        {
+            var code = language.CanonicalizeLanguage();
+
+            // "null" in the allowed list means editions that name no language. A language we
+            // cannot map is still a language, so it must not pass as "null".
+            if (code == null && language.IsNotNullOrWhiteSpace())
+            {
+                return false;
+            }
+
+            return allowedLanguages.Contains(code);
         }
 
         private void FilterByPredicate<T>(HashSet<T> remoteItems, Func<T, string> getId, HashSet<string> localItems, MetadataProfile profile, Func<T, MetadataProfile, bool> bookAllowed, string message)
