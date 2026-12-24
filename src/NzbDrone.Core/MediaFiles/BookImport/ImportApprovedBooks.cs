@@ -109,6 +109,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     continue;
                 }
 
+                // Same order as the import below, so the file that gets imported decides which edition is monitored
+                decisionList = decisionList
+                    .OrderByDescending(c => c.Item.Quality, new QualityModelComparer(author.QualityProfile))
+                    .ThenByDescending(c => c.Item.Size)
+                    .ToList();
+
                 var book = EnsureBookAdded(decisionList, addedBooks);
 
                 if (book == null)
@@ -142,9 +148,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 // set the correct release to be monitored before importing the new files
-                var newRelease = bookDecision.First().Item.Edition;
+                var newRelease = decisionList.First().Item.Edition;
                 _logger.Debug("Updating release to {0}", newRelease);
                 book.Editions = _editionService.SetMonitored(newRelease);
+
+                // Each file is identified separately and carries its own copy of the book, which only knows the edition
+                // that file matched. Share the updated book and monitored edition between all files of the book.
+                foreach (var decision in decisionList)
+                {
+                    decision.Item.Book = book;
+                    decision.Item.Edition = newRelease;
+                }
 
                 // Publish book edited event.
                 // Deliberately don't put in the old book since we don't want to trigger an AuthorScan.
