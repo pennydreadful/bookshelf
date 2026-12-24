@@ -199,6 +199,93 @@ namespace NzbDrone.Core.Test.MediaFiles
             results.Should().ContainSingle(d => d.Result == ImportResultType.Imported && d.ImportDecision.Item.Size == hqDecision.Item.Size);
         }
 
+        // Every file of a download is identified on its own and gets its own copy of the book, holding only the
+        // edition that file matched (see LocalEdition.PopulateMatch)
+        private ImportDecision<LocalBook> GivenSeparatelyIdentifiedFile(int editionId, Quality quality, int part, long size)
+        {
+            var author = _approvedDecisions.First().Item.Author;
+
+            var book = Builder<Book>.CreateNew()
+                .With(e => e.Author = author)
+                .Build();
+
+            var edition = Builder<Edition>.CreateNew()
+                .With(e => e.Id = editionId)
+                .With(e => e.ForeignEditionId = editionId.ToString())
+                .With(e => e.Book = book)
+                .With(e => e.Monitored = false)
+                .Build();
+
+            book.Editions = new List<Edition> { edition };
+
+            return new ImportDecision<LocalBook>(
+                new LocalBook
+                {
+                    Author = author,
+                    Book = book,
+                    Edition = edition,
+                    Part = part,
+                    Path = $@"C:\Test\Unsorted\Book\file-{editionId}-{part}.{quality.Name}".AsOsAgnostic(),
+                    Quality = new QualityModel(quality),
+                    Size = size,
+                    FileTrackInfo = new ParsedTrackInfo()
+                });
+        }
+
+        private void GivenEditionsInDatabase(params int[] ids)
+        {
+            Mocker.GetMock<IEditionService>()
+                .Setup(s => s.SetMonitored(It.IsAny<Edition>()))
+                .Returns((Edition e) => ids.Select(id => new Edition { Id = id, ForeignEditionId = id.ToString(), Monitored = id == e.Id }).ToList());
+        }
+
+        [Test]
+        public void should_import_when_files_of_one_book_were_identified_separately()
+        {
+            GivenEditionsInDatabase(10, 20, 30);
+
+            var decisions = new List<ImportDecision<LocalBook>>
+            {
+                GivenSeparatelyIdentifiedFile(10, Quality.MOBI, 1, 10.Megabytes()),
+                GivenSeparatelyIdentifiedFile(20, Quality.AZW3, 1, 1.Megabytes())
+            };
+
+            var results = Subject.Import(decisions, true);
+
+            results.Should().ContainSingle(d => d.Result == ImportResultType.Imported && d.ImportDecision.Item.Quality.Quality == Quality.AZW3);
+
+            Mocker.GetMock<IEditionService>().Verify(v => v.SetMonitored(It.Is<Edition>(e => e.Id == 20)), Times.Once());
+
+            Mocker.GetMock<IMediaFileService>()
+                .Verify(v => v.AddMany(It.Is<List<BookFile>>(l => l.Count == 1 && l[0].EditionId == 20)), Times.Once());
+
+            Mocker.GetMock<IEventAggregator>()
+                .Verify(v => v.PublishEvent(It.Is<BookImportedEvent>(e => e.ImportedBooks.Count == 1)), Times.Once());
+        }
+
+        [Test]
+        public void should_put_all_parts_on_the_monitored_edition()
+        {
+            GivenEditionsInDatabase(10, 20);
+
+            var decisions = new List<ImportDecision<LocalBook>>
+            {
+                GivenSeparatelyIdentifiedFile(10, Quality.MP3, 1, 1.Megabytes()),
+                GivenSeparatelyIdentifiedFile(20, Quality.MP3, 2, 5.Megabytes()),
+                GivenSeparatelyIdentifiedFile(10, Quality.MP3, 3, 2.Megabytes())
+            };
+
+            var results = Subject.Import(decisions, true);
+
+            results.Where(d => d.Result == ImportResultType.Imported).Should().HaveCount(3);
+
+            Mocker.GetMock<IMediaFileService>()
+                .Verify(v => v.AddMany(It.Is<List<BookFile>>(l => l.Count == 3 && l.All(f => f.EditionId == 20))), Times.Once());
+
+            Mocker.GetMock<IEventAggregator>()
+                .Verify(v => v.PublishEvent(It.Is<BookImportedEvent>(e => e.ImportedBooks.Count == 3)), Times.Once());
+        }
+
         [Test]
         public void should_import_larger_files_for_same_quality_first()
         {
